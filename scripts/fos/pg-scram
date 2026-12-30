@@ -226,7 +226,8 @@ if [ "$n" != 0 ]; then
             print out rest comment
         }
     ' "$hba" > "$tmp"
-    chmod "$(stat -f %Lp "$hba" 2>/dev/null || stat -c %a "$hba")" "$tmp"
+    # GNU first: GNU stat reads -f as "filesystem" and prints before it fails.
+    chmod "$(stat -c %a "$hba" 2>/dev/null || stat -f %Lp "$hba")" "$tmp"
     mv "$tmp" "$hba"
     [ "$(trust_lines "$hba")" = 0 ] || { cp -p "$backup" "$hba"; die "the rewrite left a trust rule; put the backup back"; }
     errs=$(qv "$pw" "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL")
