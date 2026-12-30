@@ -274,7 +274,7 @@ Deliverable decisions go through the platform routes `POST /approvals/:id/approv
 
 1. Create `fos_agent_runs` (`running`), emit `run.started`.
 2. Build the system prompt, in order: identity (name, role, department, tier, reports-to); charter; instructions; linked skills index `- <slug>: <description>` (≤ 50 skills, ≤ 8,000 chars; bodies load through `skills_load`, M08); tool rules ("tools marked write, spend, send or destroy may stop for approval; never claim an action ran until its result arrives"); screen context wrapped as `<screen_context>` data (≤ 4,000 chars).
-3. History: the thread's last messages within 24,000 tokens; tool rows from earlier turns replay as one line each (`tool, status, summary`), never as raw results.
+3. History: the thread's last messages within 24,000 tokens; tool rows from earlier turns replay as one line each (`tool, status, summary`). The agent's own successful reads add an excerpt of the result (≤ 1,500 chars), only when the same person asked for them. Another agent's replies and tool rows replay as user text marked `[name, another agent]`.
 4. Tools: the agent's grants ∩ registry, minus tools whose `Configured()` is false (they show in Connected to as Not set up).
 5. `llm.Run` with the model resolved from `model_override` or `model_role`, `max_steps` from the agent (default 8), streaming to the run buffer. The spend gate runs before each model call (§6.9).
 6. Each tool call goes through the gate (§7.1). `read` runs inline. A gated call writes the step as `pending_approval`, creates the `fos_approvals` row with the exact args and estimate, emits `approval.required`, returns `{"status":"awaiting_approval","approval_id":…}` to the model, and the turn ends with `waiting_approval` after the model's final text.

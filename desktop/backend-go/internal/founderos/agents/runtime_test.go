@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rhl/businessos-backend/internal/founderos/agents"
+	"github.com/rhl/businessos-backend/internal/founderos/fostest"
 )
 
 // M05-B04: the runtime turn (§6.1).
@@ -84,6 +85,81 @@ func TestTurnToolLoop(t *testing.T) {
 	}
 	if !strings.Contains(joined, "(tool agents_test_read, ok, agents_test_read ran: hello)") {
 		t.Fatalf("history replay:\n%s", joined)
+	}
+}
+
+// In the team thread another agent's reply and tool rows are named and never
+// replay as this agent's own words; its own earlier replies still do.
+func TestHistoryNamesOtherAgents(t *testing.T) {
+	e := newEnv(t)
+	tn := e.tenant("speakers")
+	ada := e.agent(tn, "Ada", "Researcher", "")
+	e.agent(tn, "Bo", "Writer", "")
+	e.grant(tn, ada.ID, agents.GrantInput{ToolName: "agents_test_read"})
+	th := e.team(tn, tn.member)
+	ask := func(text string) {
+		t.Helper()
+		if st := e.waitRun(*e.post(tn, tn.member, th.ID, text).RunID); st != agents.RunDone {
+			t.Fatalf("run %s", st)
+		}
+	}
+	ask("@bo draft it")
+	ask(`@ada find it [[tool:agents_test_read {"text":"hello"}]]`)
+	rec := &recorder{}
+	e.llm.UseProvider(rec)
+	ask("@bo and now?")
+	byRole := map[string]string{}
+	for _, m := range rec.turns[0].Messages {
+		byRole[m.Role] += m.Text() + "\n"
+	}
+	for _, s := range []string{"[Ada, another agent] (tool agents_test_read, ok,", "[Ada, another agent] Calling agents_test_read."} {
+		if !strings.Contains(byRole["user"], s) {
+			t.Errorf("history lacks %q:\n%s", s, byRole["user"])
+		}
+	}
+	if own := byRole["assistant"]; !strings.Contains(own, "stub reply: draft it") || strings.Contains(own, "agents_test_read") {
+		t.Errorf("Bo's own turns should hold only Bo's reply:\n%s", own)
+	}
+}
+
+// An agent sees a short excerpt of what its own earlier reads returned, but
+// only when the person who asked for them asks again: the thread is shared.
+func TestHistoryExcerptsOwnReads(t *testing.T) {
+	e := newEnv(t)
+	tn := e.tenant("excerpts")
+	ada := e.agent(tn, "Ada", "Researcher", "")
+	e.agent(tn, "Bo", "Writer", "")
+	e.grant(tn, ada.ID, agents.GrantInput{ToolName: "agents_test_read"})
+	th := e.team(tn, tn.member)
+	long := strings.Repeat("x", 3000)
+	e.waitRun(*e.post(tn, tn.member, th.ID, `@ada find it [[tool:agents_test_read {"text":"`+long+`"}]]`).RunID)
+	for _, c := range []struct {
+		name string
+		user fostest.User
+		text string
+		want bool
+	}{
+		{"same agent, same person", tn.member, "@ada and now?", true},
+		{"same agent, another person", tn.manager, "@ada and now?", false},
+		{"another agent", tn.member, "@bo and now?", false},
+	} {
+		rec := &recorder{}
+		e.llm.UseProvider(rec)
+		e.waitRun(*e.post(tn, c.user, th.ID, c.text).RunID)
+		all := ""
+		for _, m := range rec.turns[0].Messages {
+			all += m.Text() + "\n"
+		}
+		_, after, got := strings.Cut(all, "(returned: ")
+		if got != c.want {
+			t.Errorf("%s: excerpt %v, want %v", c.name, got, c.want)
+		}
+		if got {
+			excerpt, _, _ := strings.Cut(after, ")")
+			if n := strings.Count(excerpt, "x"); n < 1000 || n > agents.MaxReadExcerpt {
+				t.Errorf("%s: excerpt holds %d chars", c.name, n)
+			}
+		}
 	}
 }
 
