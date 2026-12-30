@@ -2,6 +2,8 @@
 
 How to install, run, configure, test, package and maintain FounderOS 2.0 on a Mac. Written 2026-11-23 (SPEC X34) from the scripts, `BUILD-LOG.md`, `BLOCKERS.md` and the module specs. Commands and defaults were checked against the scripts and code that run them. Where something is planned but not built, this file says so.
 
+On Windows, follow [`WINDOWS.md`](WINDOWS.md) instead.
+
 Sections: [Prerequisites](#prerequisites) · [First run](#first-run) · [Environment variables](#environment-variables) · [Fakes and live mode](#fakes-and-live-mode) · [Services](#services) · [Tests and gates](#tests-and-gates) · [Desktop app](#desktop-app) · [Component library](#component-library) · [Upstream](#upstream) · [Troubleshooting](#troubleshooting)
 
 ## State of the build on 2026-11-23
