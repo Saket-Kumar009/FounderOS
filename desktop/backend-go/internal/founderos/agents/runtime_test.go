@@ -87,6 +87,40 @@ func TestTurnToolLoop(t *testing.T) {
 	}
 }
 
+// In the team thread another agent's reply and tool rows are named and never
+// replay as this agent's own words; its own earlier replies still do.
+func TestHistoryNamesOtherAgents(t *testing.T) {
+	e := newEnv(t)
+	tn := e.tenant("speakers")
+	ada := e.agent(tn, "Ada", "Researcher", "")
+	e.agent(tn, "Bo", "Writer", "")
+	e.grant(tn, ada.ID, agents.GrantInput{ToolName: "agents_test_read"})
+	th := e.team(tn, tn.member)
+	ask := func(text string) {
+		t.Helper()
+		if st := e.waitRun(*e.post(tn, tn.member, th.ID, text).RunID); st != agents.RunDone {
+			t.Fatalf("run %s", st)
+		}
+	}
+	ask("@bo draft it")
+	ask(`@ada find it [[tool:agents_test_read {"text":"hello"}]]`)
+	rec := &recorder{}
+	e.llm.UseProvider(rec)
+	ask("@bo and now?")
+	byRole := map[string]string{}
+	for _, m := range rec.turns[0].Messages {
+		byRole[m.Role] += m.Text() + "\n"
+	}
+	for _, s := range []string{"[Ada, another agent] (tool agents_test_read, ok,", "[Ada, another agent] Calling agents_test_read."} {
+		if !strings.Contains(byRole["user"], s) {
+			t.Errorf("history lacks %q:\n%s", s, byRole["user"])
+		}
+	}
+	if own := byRole["assistant"]; !strings.Contains(own, "stub reply: draft it") || strings.Contains(own, "agents_test_read") {
+		t.Errorf("Bo's own turns should hold only Bo's reply:\n%s", own)
+	}
+}
+
 func TestTurnMaxSteps(t *testing.T) {
 	e := newEnv(t)
 	tn := e.tenant("maxsteps")
