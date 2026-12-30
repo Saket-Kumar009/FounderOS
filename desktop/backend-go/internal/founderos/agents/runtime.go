@@ -312,6 +312,7 @@ func (s *Service) prompt(ctx context.Context, t *turn) (string, []llm.Message, e
 	var msgs []Message
 	var dept, boss string
 	others := map[uuid.UUID]string{} // the thread's other agents, by name
+	var reads map[uuid.UUID]string
 	err := s.d.Tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if a.DepartmentID != nil {
 			_ = tx.QueryRow(ctx, `SELECT name FROM fos_departments WHERE id = $1`, *a.DepartmentID).Scan(&dept)
@@ -349,7 +350,11 @@ func (s *Service) prompt(ctx context.Context, t *turn) (string, []llm.Message, e
 			}
 			others[id] = name
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		reads, err = ownReads(ctx, tx, t)
+		return err
 	})
 	if err != nil {
 		return "", nil, err
@@ -416,15 +421,43 @@ func (s *Service) prompt(ctx context.Context, t *turn) (string, []llm.Message, e
 		fmt.Fprintf(&b, "<screen_context route=%q title=%q selected_ids=%q>\n%s\n</screen_context>\n",
 			sc.Route, sc.Title, strings.Join(sc.SelectedIDs, ","), sc.Summary)
 	}
-	history := s.history(msgs, trigger, t, att, others)
+	history := s.history(msgs, trigger, t, att, others, reads)
 	return b.String(), history, nil
 }
 
+// MaxReadExcerpt caps the excerpt of an earlier read that history replays.
+const MaxReadExcerpt = 1500
+
+// ownReads is an excerpt of what this agent's earlier reads in the thread
+// returned, by tool row. Only reads the same person asked for: threads are
+// shared, and another member may not be allowed to see them.
+func ownReads(ctx context.Context, tx pgx.Tx, t *turn) (map[uuid.UUID]string, error) {
+	rows, err := tx.Query(ctx, `SELECT s.message_id, left(s.result::text, $4) FROM fos_run_steps s JOIN fos_agent_runs r ON r.id = s.run_id
+		WHERE r.thread_id = $1 AND r.agent_id = $2 AND r.created_by = $3 AND s.message_id IS NOT NULL
+		AND s.action_class = 'read' AND s.status = 'ok' AND s.result IS NOT NULL
+		ORDER BY s.started_at DESC LIMIT 400`, t.thread.ID, t.agent.ID, t.job.UserID, MaxReadExcerpt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[uuid.UUID]string{}
+	for rows.Next() {
+		var id uuid.UUID
+		var text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return nil, err
+		}
+		out[id] = text
+	}
+	return out, rows.Err()
+}
+
 // history is the thread's last messages within the token window. Earlier
-// tool rows replay as one line each, never as raw results. Another agent's
+// tool rows replay as one line each, plus an excerpt for this agent's own reads
+// (reads), so it doesn't doubt what it told the person. Another agent's
 // rows (others) replay as named user text: as assistant text, the model takes
 // them for its own words.
-func (s *Service) history(msgs []Message, trigger *Message, t *turn, att map[uuid.UUID][]llm.Block, others map[uuid.UUID]string) []llm.Message {
+func (s *Service) history(msgs []Message, trigger *Message, t *turn, att map[uuid.UUID][]llm.Block, others, reads map[uuid.UUID]string) []llm.Message {
 	budget := s.HistoryTokens * 4 // ~4 chars a token
 	var keep []Message
 	used := 0
@@ -433,7 +466,7 @@ func (s *Service) history(msgs []Message, trigger *Message, t *turn, att map[uui
 		if m.ID == t.replyID {
 			continue
 		}
-		n := len(m.Content) + 32
+		n := len(m.Content) + len(reads[m.ID]) + 32
 		if used+n > budget && len(keep) > 0 {
 			break
 		}
@@ -485,7 +518,11 @@ func (s *Service) history(msgs []Message, trigger *Message, t *turn, att map[uui
 			}
 			addAgent(m, m.Content)
 		case RoleTool:
-			addAgent(m, "("+toolLine(m)+")")
+			line := "(" + toolLine(m) + ")"
+			if x := reads[m.ID]; x != "" {
+				line += "\n(returned: " + x + ")\n"
+			}
+			addAgent(m, line)
 		case RoleSystem:
 			add("user", "[system] "+m.Content)
 		case RoleReceipt:

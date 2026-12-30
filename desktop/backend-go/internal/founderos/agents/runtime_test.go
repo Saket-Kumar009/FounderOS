@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rhl/businessos-backend/internal/founderos/agents"
+	"github.com/rhl/businessos-backend/internal/founderos/fostest"
 )
 
 // M05-B04: the runtime turn (§6.1).
@@ -118,6 +119,47 @@ func TestHistoryNamesOtherAgents(t *testing.T) {
 	}
 	if own := byRole["assistant"]; !strings.Contains(own, "stub reply: draft it") || strings.Contains(own, "agents_test_read") {
 		t.Errorf("Bo's own turns should hold only Bo's reply:\n%s", own)
+	}
+}
+
+// An agent sees a short excerpt of what its own earlier reads returned, but
+// only when the person who asked for them asks again: the thread is shared.
+func TestHistoryExcerptsOwnReads(t *testing.T) {
+	e := newEnv(t)
+	tn := e.tenant("excerpts")
+	ada := e.agent(tn, "Ada", "Researcher", "")
+	e.agent(tn, "Bo", "Writer", "")
+	e.grant(tn, ada.ID, agents.GrantInput{ToolName: "agents_test_read"})
+	th := e.team(tn, tn.member)
+	long := strings.Repeat("x", 3000)
+	e.waitRun(*e.post(tn, tn.member, th.ID, `@ada find it [[tool:agents_test_read {"text":"`+long+`"}]]`).RunID)
+	for _, c := range []struct {
+		name string
+		user fostest.User
+		text string
+		want bool
+	}{
+		{"same agent, same person", tn.member, "@ada and now?", true},
+		{"same agent, another person", tn.manager, "@ada and now?", false},
+		{"another agent", tn.member, "@bo and now?", false},
+	} {
+		rec := &recorder{}
+		e.llm.UseProvider(rec)
+		e.waitRun(*e.post(tn, c.user, th.ID, c.text).RunID)
+		all := ""
+		for _, m := range rec.turns[0].Messages {
+			all += m.Text() + "\n"
+		}
+		_, after, got := strings.Cut(all, "(returned: ")
+		if got != c.want {
+			t.Errorf("%s: excerpt %v, want %v", c.name, got, c.want)
+		}
+		if got {
+			excerpt, _, _ := strings.Cut(after, ")")
+			if n := strings.Count(excerpt, "x"); n < 1000 || n > agents.MaxReadExcerpt {
+				t.Errorf("%s: excerpt holds %d chars", c.name, n)
+			}
+		}
 	}
 }
 
